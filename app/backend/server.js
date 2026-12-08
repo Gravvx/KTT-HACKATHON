@@ -131,7 +131,7 @@ app.get('/api/test', (req, res) => {
     status: 'ok',
     message: 'CivicConnect Backend is fully operational!',
     storage: 'Local File System (JSON)',
-    aiEngine: process.env.GEMINI_API_KEY ? 'Google Gemini 2.0/1.5 Flash' : 'CivicConnect Intelligent Civic Engine',
+    aiEngine: (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) ? 'Google Gemini AI (Active)' : 'CivicConnect Intelligent Civic Engine',
     timestamp: new Date().toISOString(),
   });
 });

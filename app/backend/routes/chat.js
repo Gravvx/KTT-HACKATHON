@@ -70,9 +70,9 @@ When discussing civic issues, provide:
 
   // Verified active model fallback chain
   const models = [
-    'gemini-2.5-flash',
     'gemini-3-flash-preview',
     'gemini-flash-lite-latest',
+    'gemini-2.5-flash',
     'gemini-flash-latest',
   ];
 
@@ -497,7 +497,7 @@ router.post('/message', async (req, res) => {
         const geminiResult = await callGeminiAPI(trimmed, language, apiKey, audioPayload, history);
         if (geminiResult && geminiResult.text) {
           replyText = geminiResult.text;
-          provider = geminiResult.model || 'gemini_2.5_flash';
+          provider = geminiResult.model || 'gemini-3-flash-preview';
         }
       } catch (err) {
         console.warn('Gemini invocation bypassed:', err.message);

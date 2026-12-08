@@ -81,7 +81,7 @@ Respond strictly in valid JSON with keys: {"originalText": "...", "translatedTex
       },
     };
 
-    const models = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-flash-lite-latest'];
+    const models = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
     for (const model of models) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 18000);
