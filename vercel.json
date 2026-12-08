@@ -3,10 +3,18 @@
   "services": {
     "backend": {
       "root": "app/backend",
+      "framework": "express",
       "entrypoint": "server.js"
     },
     "frontend": {
-      "root": "app/frontend"
+      "root": "app/frontend",
+      "framework": "vite",
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
     }
   },
   "rewrites": [
