@@ -101,6 +101,17 @@ export const translationAPI = {
     return response.data;
   },
 
+  translateSpeech: async ({ audioData, mimeType, targetLanguage, sourceLanguage = 'auto', apiKey = null }) => {
+    const response = await api.post('/translate/speech', {
+      audioData,
+      mimeType,
+      targetLanguage,
+      sourceLanguage,
+      apiKey,
+    });
+    return response.data;
+  },
+
   detectLanguage: async (text) => {
     const response = await api.post('/translate/detect', { text });
     return response.data;

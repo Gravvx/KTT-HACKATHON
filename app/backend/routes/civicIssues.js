@@ -2,7 +2,14 @@ const express = require('express');
 const router = express.Router();
 const localDb = require('../utils/localDb');
 
-// Helper to determine responsible authority and helpline by category
+// Strip dangerous HTML/script patterns from citizen input fields
+const sanitizeText = (value = '') =>
+  String(value)
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+
+// Helper to determine responsible authority, real clickable URL, and helpline by category
 const getDepartmentInfo = (category, title = '') => {
   const cat = (category || '').toLowerCase();
   const t = (title || '').toLowerCase();
@@ -12,6 +19,7 @@ const getDepartmentInfo = (category, title = '') => {
       responsibleDepartment: 'Public Works Department (PWD) / Municipal Corporation Road Wing',
       helpline: '1800-11-0093 / City 311 Helpline',
       escalationPortal: 'Central Public Grievance Portal (CPGRAMS) & State PWD Portal',
+      officialPortalUrl: 'https://pgportal.gov.in/',
       resolutionSteps: [
         'Complaint filed in Municipal Grievance Tracking System',
         'Zonal Junior Engineer dispatched for physical site inspection',
@@ -26,6 +34,7 @@ const getDepartmentInfo = (category, title = '') => {
       responsibleDepartment: 'Solid Waste Management (SWM) Dept, City Municipal Corporation',
       helpline: '1969 (Swachh Bharat Toll-Free Helpline)',
       escalationPortal: 'Swachhata-MoHUA Mobile App & Municipal Portal',
+      officialPortalUrl: 'https://swachhbharaturban.gov.in/',
       resolutionSteps: [
         'Automated ticket assigned to Ward Sanitary Inspector',
         'Garbage compactor vehicle and cleaning crew dispatched within 12 hours',
@@ -39,6 +48,7 @@ const getDepartmentInfo = (category, title = '') => {
       responsibleDepartment: 'City Water Supply & Sewerage Board (Jal Board / PHED)',
       helpline: '1916 (Central Water & Drainage Helpline)',
       escalationPortal: 'Jal Seva Online Portal / Consumer Grievance Cell',
+      officialPortalUrl: 'https://jalshakti-dowr.gov.in/',
       resolutionSteps: [
         'Pipeline and valve inspection by line-man team',
         'Super-sucker or jetting machine deployed for blocked drain clearing',
@@ -47,11 +57,12 @@ const getDepartmentInfo = (category, title = '') => {
     };
   }
 
-  if (cat.includes('electric') || cat.includes('light') || t.includes('light') || t.includes('current')) {
+  if (cat.includes('electric') || cat.includes('light') || t.includes('light') || t.includes('current') || t.includes('power')) {
     return {
       responsibleDepartment: 'Electricity Distribution Company (DISCOM) & Municipal Streetlight Cell',
       helpline: '1912 (National Power Outage & Fault Helpline)',
-      escalationPortal: 'National Power Portal & DISCOM Mobile App',
+      escalationPortal: 'National Power Portal & Urja Mitra DISCOM App',
+      officialPortalUrl: 'https://urjamitra.com/',
       resolutionSteps: [
         'Circuit line inspection for feeder trip or cable fault',
         'Replacement of defective LED fixture or transformer fuse',
@@ -65,6 +76,7 @@ const getDepartmentInfo = (category, title = '') => {
     responsibleDepartment: 'District Collectorate & Municipal Corporation Public Grievance Wing',
     helpline: '1076 (Chief Minister Citizen Helpline) / 1950',
     escalationPortal: 'CPGRAMS (pgportal.gov.in)',
+    officialPortalUrl: 'https://pgportal.gov.in/',
     resolutionSteps: [
       'Grievance registered under District Public Redressal System',
       'Assigned to nodal officer with 7-day resolution mandate',
@@ -100,27 +112,47 @@ router.get('/:id', (req, res) => {
 // POST /api/civic-issues/report
 router.post('/report', (req, res) => {
   try {
-    const { title, category, description, location, city, urgency, reportedBy, phone } = req.body;
+    const {
+      title,
+      category,
+      description,
+      location,
+      city,
+      lat,
+      lng,
+      coordinates,
+      urgency,
+      reportedBy,
+      phone,
+    } = req.body;
 
-    if (!title || !description || !location) {
+    const cleanTitle = sanitizeText(title);
+    const cleanDesc = sanitizeText(description);
+    const cleanLocation = sanitizeText(location);
+
+    if (!cleanTitle || !cleanDesc || !cleanLocation) {
       return res.status(400).json({ error: 'Title, description, and location are required' });
     }
 
-    const deptInfo = getDepartmentInfo(category, title);
+    const deptInfo = getDepartmentInfo(category, cleanTitle);
+
+    const parsedLat = Number(lat ?? coordinates?.lat);
+    const parsedLng = Number(lng ?? coordinates?.lng);
+    const hasCoords = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && parsedLat !== 0 && parsedLng !== 0;
 
     const newIssue = localDb.saveCivicIssue({
-      title: title.trim(),
-      category: category || 'General Civic Grievance',
-      description: description.trim(),
-      location: location.trim(),
-      city: city || 'Not Specified',
-      urgency: urgency || 'Medium',
-      reportedBy: reportedBy || 'Concerned Citizen',
-      phone: phone || 'Anonymous',
+      title: cleanTitle,
+      category: sanitizeText(category) || 'General Civic Grievance',
+      description: cleanDesc,
+      location: cleanLocation,
+      city: sanitizeText(city) || 'Not Specified',
+      ...(hasCoords ? { lat: parsedLat, lng: parsedLng } : {}),
+      urgency: sanitizeText(urgency) || 'Medium',
+      reportedBy: sanitizeText(reportedBy) || 'Concerned Citizen',
+      phone: sanitizeText(phone) || 'Anonymous',
       status: 'Reported',
       statusColor: '#00d2ff',
       department: deptInfo.responsibleDepartment,
-      officialPortalUrl: deptInfo.escalationPortal || 'https://pgportal.gov.in',
       ...deptInfo,
     });
 

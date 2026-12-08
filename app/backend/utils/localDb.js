@@ -1,9 +1,12 @@
 // app/backend/utils/localDb.js
 // Safe, file-based local JSON data storage (No MongoDB required)
+// Uses an isolated in-memory store when NODE_ENV === 'test' so running tests never pollutes user JSON data.
 const fs = require('fs');
 const path = require('path');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
+const isTestEnv = () => process.env.NODE_ENV === 'test';
+const memoryOverlayStore = {};
 
 // Ensure data directory exists
 if (!fs.existsSync(DATA_DIR)) {
@@ -14,29 +17,53 @@ const getFilePath = (fileName) => path.join(DATA_DIR, fileName);
 
 // Helper to safely read JSON
 const readJson = (fileName, defaultValue = []) => {
+  if (Object.prototype.hasOwnProperty.call(memoryOverlayStore, fileName)) {
+    return memoryOverlayStore[fileName];
+  }
+
   const filePath = getFilePath(fileName);
   try {
     if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, JSON.stringify(defaultValue, null, 2), 'utf-8');
-      return defaultValue;
+      const cloned = JSON.parse(JSON.stringify(defaultValue));
+      if (!isTestEnv()) {
+        try {
+          fs.writeFileSync(filePath, JSON.stringify(cloned, null, 2), 'utf-8');
+        } catch (writeErr) {
+          memoryOverlayStore[fileName] = cloned;
+        }
+      } else {
+        memoryOverlayStore[fileName] = cloned;
+      }
+      return cloned;
     }
     const content = fs.readFileSync(filePath, 'utf-8');
-    return JSON.parse(content || '[]');
+    const parsed = JSON.parse(content || '[]');
+    if (isTestEnv()) {
+      memoryOverlayStore[fileName] = parsed;
+    }
+    return parsed;
   } catch (err) {
     console.error(`Error reading ${fileName}:`, err.message);
     return defaultValue;
   }
 };
 
-// Helper to safely write JSON
+// Helper to safely write JSON (in-memory only during tests or read-only serverless FS)
 const writeJson = (fileName, data) => {
+  if (isTestEnv()) {
+    memoryOverlayStore[fileName] = data;
+    return true;
+  }
+
   const filePath = getFilePath(fileName);
   try {
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
     return true;
   } catch (err) {
-    console.error(`Error writing ${fileName}:`, err.message);
-    return false;
+    // Vercel serverless /var/task is read-only; keep state cleanly in warm instance memory
+    memoryOverlayStore[fileName] = data;
+    console.warn(`Read-only storage fallback in memory for ${fileName}:`, err.message);
+    return true;
   }
 };
 

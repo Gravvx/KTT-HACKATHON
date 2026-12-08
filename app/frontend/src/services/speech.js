@@ -12,6 +12,13 @@ const langLocaleMap = {
   kn: 'kn-IN',
 };
 
+const createSpeechError = (message, code = 'speech-error', isFallbackEligible = false) => {
+  const err = new Error(message);
+  err.code = code;
+  err.isFallbackEligible = isFallbackEligible;
+  return err;
+};
+
 class SpeechService {
   constructor() {
     this.recognition = null;
@@ -75,34 +82,41 @@ class SpeechService {
   // Pre-authorizes microphone hardware via getUserMedia
   async requestMicPermission() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Microphone recording is not supported in this browser.');
+      throw createSpeechError('Microphone recording is not supported in this browser.', 'unsupported-mic', false);
     }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     return stream;
   }
 
-  // Voice to Text (Speech Recognition with graceful fallback)
+  // Voice to Text (Web Speech Recognition; marks network/blocked errors for automatic MediaRecorder fallback)
   async startListening(lang = 'en', onInterimResult = null) {
     this.stopListening();
 
-    // 1. First ensure real browser hardware microphone permission is active
+    // 1. Verify hardware microphone permission first, then release stream so SpeechRecognition isn't conflicted
     let micStream = null;
     try {
       micStream = await this.requestMicPermission();
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
     } catch (err) {
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        throw new Error('Microphone blocked. Click the lock/tune icon in your browser address bar and set Microphone to "Allow".');
+        throw createSpeechError(
+          'Microphone permission is blocked. Click the lock/tune icon in your browser address bar and allow Microphone access.',
+          'mic-permission-denied',
+          false
+        );
       }
-      throw new Error(`Microphone hardware error: ${err.message}`);
+      throw createSpeechError(`Microphone hardware error: ${err.message}`, 'mic-hardware', false);
     }
 
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      // Release mic stream if speech recognition is unsupported
-      micStream.getTracks().forEach((t) => t.stop());
-      throw new Error('Speech recognition web service not available in this browser. Try Google Chrome or Edge.');
+      throw createSpeechError(
+        'Browser speech recognition is unavailable — switching to direct voice recording.',
+        'unsupported',
+        true
+      );
     }
 
     return new Promise((resolve, reject) => {
@@ -137,7 +151,6 @@ class SpeechService {
 
       recognition.onerror = (event) => {
         this.isListening = false;
-        if (micStream) micStream.getTracks().forEach((t) => t.stop());
         if (hasEnded) return;
         hasEnded = true;
 
@@ -145,30 +158,38 @@ class SpeechService {
           if (finalTranscript.trim()) {
             return resolve(finalTranscript.trim());
           }
-          return reject(new Error('No speech was detected. Please speak closer to the microphone.'));
+          return reject(
+            createSpeechError('No speech was detected. Please speak closer to the microphone.', 'no-speech', false)
+          );
         }
 
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        if (
+          event.error === 'network' ||
+          event.error === 'not-allowed' ||
+          event.error === 'service-not-allowed' ||
+          event.error === 'aborted'
+        ) {
           return reject(
-            new Error(
-              'Browser speech recognition service is blocked. Tip: Chrome or Edge on localhost requires allowing microphone access in site settings.'
+            createSpeechError(
+              'Browser cloud speech service unavailable — switching to direct private voice recording.',
+              event.error,
+              true
             )
           );
         }
 
-        reject(new Error(`Speech recognition error: ${event.error}`));
+        reject(createSpeechError(`Speech recognition notice (${event.error})`, event.error, true));
       };
 
       recognition.onend = () => {
         this.isListening = false;
-        if (micStream) micStream.getTracks().forEach((t) => t.stop());
         if (hasEnded) return;
         hasEnded = true;
 
         if (finalTranscript.trim()) {
           resolve(finalTranscript.trim());
         } else {
-          reject(new Error('No words detected. Tap microphone and try speaking again.'));
+          reject(createSpeechError('No words detected. Tap microphone and try speaking again.', 'no-speech', false));
         }
       };
 
@@ -176,28 +197,38 @@ class SpeechService {
         recognition.start();
       } catch (err) {
         this.isListening = false;
-        if (micStream) micStream.getTracks().forEach((t) => t.stop());
-        reject(err);
+        reject(createSpeechError(err.message, 'start-failed', true));
       }
     });
   }
 
-  // Audio Recording (MediaRecorder) for direct Gemini audio transcription fallback
+  // Audio Recording (MediaRecorder) for direct Gemini multimodal voice transcription fallback
   async startAudioRecording() {
+    this.stopListening();
     this.audioChunks = [];
     const stream = await this.requestMicPermission();
     this.activeStream = stream;
 
-    const mediaRecorder = new MediaRecorder(stream);
+    const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    const supportedType =
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
+        : '';
+
+    const mediaRecorder = supportedType
+      ? new MediaRecorder(stream, { mimeType: supportedType })
+      : new MediaRecorder(stream);
+
     this.mediaRecorder = mediaRecorder;
+    this.recordingMimeType = (supportedType || mediaRecorder.mimeType || 'audio/webm').split(';')[0];
 
     mediaRecorder.ondataavailable = (event) => {
-      if (event.data.size > 0) {
+      if (event.data && event.data.size > 0) {
         this.audioChunks.push(event.data);
       }
     };
 
-    mediaRecorder.start();
+    mediaRecorder.start(250);
     this.isListening = true;
   }
 
@@ -208,22 +239,25 @@ class SpeechService {
         return resolve(null);
       }
 
+      const mimeType = this.recordingMimeType || 'audio/webm';
+
       this.mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+        const audioBlob = new Blob(this.audioChunks, { type: mimeType });
         this.isListening = false;
         if (this.activeStream) {
           this.activeStream.getTracks().forEach((t) => t.stop());
           this.activeStream = null;
         }
+        this.mediaRecorder = null;
 
-        // Convert blob to base64
         const reader = new FileReader();
         reader.readAsDataURL(audioBlob);
         reader.onloadend = () => {
-          const base64data = reader.result.split(',')[1];
+          const resultStr = typeof reader.result === 'string' ? reader.result : '';
+          const base64data = resultStr.includes(',') ? resultStr.split(',')[1] : '';
           resolve({
             base64: base64data,
-            mimeType: 'audio/webm',
+            mimeType,
             blob: audioBlob,
           });
         };
@@ -245,7 +279,6 @@ class SpeechService {
       } catch (e) {
         // ignore
       }
-      this.isListening = false;
     }
     if (this.activeStream) {
       this.activeStream.getTracks().forEach((t) => t.stop());
@@ -262,9 +295,9 @@ class SpeechService {
 
     if (!text || !text.trim()) return;
 
-    // Clean markdown asterisks and bullets for smooth spoken audio
     const cleanText = text
       .replace(/[*#_~`>]/g, '')
+      .replace(/https?:\/\/\S+/g, '')
       .replace(/•/g, ', ')
       .replace(/\n+/g, '. ')
       .trim();
@@ -276,7 +309,6 @@ class SpeechService {
     const targetLocale = langLocaleMap[lang] || lang || 'en-IN';
     utterance.lang = targetLocale;
 
-    // Smart voice matching (Hindi / English / Regional)
     if (lang === 'hi' || targetLocale.startsWith('hi')) {
       const hindiVoice = voices.find(
         (v) =>

@@ -7,18 +7,34 @@ process.env.NODE_ENV = 'test';
 const app = require('../server');
 
 describe('AI Citizen Assistant API', () => {
-  it('POST /api/chat/message should answer civic grievance with actionable steps', async () => {
+  it('POST /api/chat/message should answer streetlight escalation & complaint letter specifically', async () => {
     const res = await request(app)
       .post('/api/chat/message')
       .send({
-        message: 'There is a severe water pipeline leakage on MG Road.',
+        message: 'How do I escalate this civic issue: Broken streetlight near Park located at Civil Lines, Ward 14? Give me a complaint letter.',
         language: 'en'
       });
 
     assert.strictEqual(res.statusCode, 200);
     assert.ok(res.body.reply);
-    assert.ok(res.body.reply.length > 20);
-    assert.ok(res.body.engine);
+    assert.match(res.body.reply, /1912/);
+    assert.match(res.body.reply, /Civil Lines, Ward 14/i);
+    assert.match(res.body.reply, /Complaint Letter/i);
+    assert.doesNotMatch(res.body.reply, /Please describe your civic issue/i);
+  });
+
+  it('POST /api/chat/message should answer Ayushman Bharat Ask AI scheme button specifically', async () => {
+    const res = await request(app)
+      .post('/api/chat/message')
+      .send({
+        message: 'Explain eligibility and documents required for Ayushman Bharat Healthcare (PM-JAY).',
+        language: 'en'
+      });
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.match(res.body.reply, /Ayushman Bharat/i);
+    assert.match(res.body.reply, /14555/);
+    assert.doesNotMatch(res.body.reply, /Please describe your civic issue/i);
   });
 
   it('POST /api/chat/message should process Hindi query with Hindi response', async () => {
@@ -36,20 +52,21 @@ describe('AI Citizen Assistant API', () => {
 
   it('POST /api/chat/message should maintain context across multi-turn history', async () => {
     const history = [
-      { role: 'user', text: 'I live in South Delhi near Saket.' },
-      { role: 'model', text: 'Noted! You are located in South Delhi, Saket zone under MCD.' }
+      { sender: 'user', text: 'There is an overflowing garbage dump near my colony.' },
+      { sender: 'bot', text: 'You can file a report under Swachhata-MoHUA App.' }
     ];
 
     const res = await request(app)
       .post('/api/chat/message')
       .send({
-        message: 'Who is the municipal commissioner or helpline for my area?',
+        message: 'Draft a formal complaint letter for this issue at Kothrud.',
         language: 'en',
-        history: history
+        history
       });
 
     assert.strictEqual(res.statusCode, 200);
-    assert.ok(res.body.reply);
+    assert.match(res.body.reply, /1969/);
+    assert.match(res.body.reply, /Complaint Letter/i);
   });
 
   it('GET /api/chat/history should return chat transcript log', async () => {

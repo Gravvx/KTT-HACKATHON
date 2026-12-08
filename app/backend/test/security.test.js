@@ -33,5 +33,7 @@ describe('Security Controls & Hardening Verification', () => {
 
     assert.strictEqual(res.statusCode, 200);
     assert.ok(res.body.issue && res.body.issue.id);
+    assert.doesNotMatch(res.body.issue.title, /<script>/i);
+    assert.doesNotMatch(res.body.issue.description, /<img/i);
   });
 });

@@ -31,6 +31,12 @@ function ChatPage() {
 
   const messagesEndRef = useRef(null);
   const timerRef = useRef(null);
+  const handledInitialQueryRef = useRef(null);
+  const messagesRef = useRef(messages);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -50,19 +56,23 @@ function ChatPage() {
     };
   }, [isAudioRecording]);
 
-  // Handle incoming query passed via router navigation
+  // Handle incoming query passed via router navigation (guarded against StrictMode double-fire)
   useEffect(() => {
-    if (location.state?.initialQuery) {
-      handleSendMessage(location.state.initialQuery);
+    const query = location.state?.initialQuery;
+    if (query && handledInitialQueryRef.current !== query) {
+      handledInitialQueryRef.current = query;
+      handleSendMessage(query);
       window.history.replaceState({}, document.title);
     }
   }, [location.state]);
 
   const handleSendMessage = async (textToSend = null, audioPayload = null) => {
-    const message = textToSend || inputMessage;
+    const message = textToSend !== null ? textToSend : inputMessage;
     if (!message && !audioPayload) return;
 
     const trimmed = (message || '').trim();
+    const historySnapshot = messagesRef.current.slice(-8);
+
     const userMsg = {
       sender: 'user',
       text: trimmed || '🎙️ [Spoken Voice Note Query]',
@@ -80,11 +90,12 @@ function ChatPage() {
         currentLanguage,
         userGeminiKey || null,
         audioPayload?.base64 || null,
-        audioPayload?.mimeType || null
+        audioPayload?.mimeType || null,
+        historySnapshot
       );
       const botMsg = {
         sender: 'bot',
-        text: res.botResponse || 'No response available.',
+        text: res.botResponse || res.reply || 'No response available.',
         provider: res.provider,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
@@ -95,7 +106,7 @@ function ChatPage() {
         ...prev,
         {
           sender: 'bot',
-          text: '⚠️ Unable to connect to civic assistant. Please verify that the backend is active on http://localhost:5000.',
+          text: '⚠️ Unable to connect to civic assistant. Please verify that the backend server is active.',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           isError: true,
         },
@@ -134,16 +145,23 @@ function ChatPage() {
         handleSendMessage(transcript);
       }
     } catch (err) {
-      console.warn('SpeechRecognition failed, switching to Audio Recording mode:', err.message);
+      console.warn('SpeechRecognition notice:', err.code, err.message);
       setIsListening(false);
 
-      // 2. Automatic fallback: Direct voice audio recording
-      try {
-        await speechService.startAudioRecording();
-        setIsAudioRecording(true);
-      } catch (recordErr) {
-        console.error('Audio recording failed:', recordErr);
-        alert(recordErr.message || 'Microphone access is required.');
+      if (err.code === 'mic-permission-denied' || err.code === 'mic-hardware') {
+        alert(err.message);
+        return;
+      }
+
+      // 2. Automatic fallback on network/blocked/unsupported SpeechRecognition: Direct voice audio recording
+      if (err.isFallbackEligible || err.code === 'no-speech') {
+        try {
+          await speechService.startAudioRecording();
+          setIsAudioRecording(true);
+        } catch (recordErr) {
+          console.error('Audio recording failed:', recordErr);
+          alert(recordErr.message || 'Microphone access is required.');
+        }
       }
     } finally {
       setIsListening(false);

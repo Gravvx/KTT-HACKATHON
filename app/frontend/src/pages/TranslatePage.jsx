@@ -1,5 +1,5 @@
 // app/frontend/src/pages/TranslatePage.jsx
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { translationAPI } from '../services/api';
 import speechService from '../services/speech';
@@ -13,8 +13,24 @@ function TranslatePage() {
   const [translatedText, setTranslatedText] = useState('');
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isAudioRecording, setIsAudioRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [detectedSource, setDetectedSource] = useState(null);
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    if (isAudioRecording) {
+      setRecordingSeconds(0);
+      timerRef.current = setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [isAudioRecording]);
 
   const sampleQueries = [
     { label: 'Pension Eligibility', text: 'What documents are required for old age pension?' },
@@ -29,25 +45,63 @@ function TranslatePage() {
 
     setLoading(true);
     setDetectedSource(null);
+    setVoiceNotice('');
     try {
       const res = await translationAPI.translateText(textToTranslate, targetLang, sourceLang);
       setTranslatedText(res.translatedText || '');
       if (res.sourceLang) setDetectedSource(res.sourceLang);
     } catch (err) {
       console.error('Translation error:', err);
-      alert('Translation failed. Please ensure the backend server is running.');
+      setVoiceNotice('⚠️ Translation failed. Please verify the backend server is active.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStopAudioRecording = async () => {
+    setIsAudioRecording(false);
+    setLoading(true);
+    setVoiceNotice('🎙️ Processing spoken audio with AI...');
+    try {
+      const audioResult = await speechService.stopAudioRecording();
+      if (audioResult && audioResult.base64) {
+        const userKey = localStorage.getItem('civic_gemini_key') || null;
+        const res = await translationAPI.translateSpeech({
+          audioData: audioResult.base64,
+          mimeType: audioResult.mimeType,
+          targetLanguage: targetLang,
+          sourceLanguage: sourceLang,
+          apiKey: userKey,
+        });
+        if (res.originalText) setInputText(res.originalText);
+        if (res.translatedText) setTranslatedText(res.translatedText);
+        if (res.sourceLang) setDetectedSource(res.sourceLang);
+        setVoiceNotice('');
+      }
+    } catch (err) {
+      console.error('Voice translation error:', err);
+      setVoiceNotice(
+        err.response?.data?.error ||
+          '⚠️ Voice transcription unavailable right now. Please type your query cleanly in the box.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const handleVoiceInput = async () => {
+    if (isAudioRecording) {
+      await handleStopAudioRecording();
+      return;
+    }
+
     if (isListening) {
       speechService.stopListening();
       setIsListening(false);
       return;
     }
 
+    setVoiceNotice('');
     setIsListening(true);
     try {
       const transcript = await speechService.startListening(
@@ -58,9 +112,26 @@ function TranslatePage() {
         handleTranslate(transcript);
       }
     } catch (err) {
-      console.warn('Speech input ended:', err.message);
+      console.warn('Web Speech API fallback triggered:', err.code, err.message);
+      setIsListening(false);
+
+      // Automatic seamless MediaRecorder fallback on 'network' / 'not-allowed' / unsupported
+      if (err.isFallbackEligible && speechService.isMediaRecorderSupported()) {
+        try {
+          await speechService.startAudioRecording();
+          setIsAudioRecording(true);
+          setVoiceNotice(
+            'Browser cloud speech unavailable — recording direct voice audio! Speak clearly and tap "Stop & Translate".'
+          );
+          return;
+        } catch (recErr) {
+          setVoiceNotice(recErr.message || 'Microphone access failed.');
+          return;
+        }
+      }
+
       if (err.message && !err.message.includes('No words detected')) {
-        alert(err.message);
+        setVoiceNotice(err.message);
       }
     } finally {
       setIsListening(false);
@@ -124,6 +195,33 @@ function TranslatePage() {
         ))}
       </div>
 
+      {/* Voice / Audio Fallback Status Banner */}
+      {(voiceNotice || isAudioRecording) && (
+        <div
+          role="status"
+          className={`border-2 border-black p-3 px-4 flex items-center justify-between gap-3 text-xs font-bold shadow-[4px_4px_0px_#000000] ${
+            isAudioRecording ? 'bg-[#ff007a] text-white' : 'bg-[#ffd600] text-black'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span>{isAudioRecording ? '🔴' : 'ℹ️'}</span>
+            <span>
+              {isAudioRecording
+                ? `Recording Voice Audio (${recordingSeconds}s)... Speak now & click "Stop & Translate"!`
+                : voiceNotice}
+            </span>
+          </div>
+          {isAudioRecording && (
+            <button
+              onClick={handleStopAudioRecording}
+              className="btn-neo bg-black text-[#a3ff00] border-2 border-white px-3 py-1 text-xs font-extrabold uppercase cursor-pointer shrink-0"
+            >
+              Stop & Translate ➔
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Interactive Two-Panel Translator */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Left: Source Input */}
@@ -167,15 +265,27 @@ function TranslatePage() {
           <div className="p-4 bg-zinc-50 border-t-2 border-black flex items-center justify-between">
             <button
               onClick={handleVoiceInput}
-              aria-label={isListening ? 'Stop microphone dictation' : 'Tap to speak via microphone'}
+              aria-label={
+                isAudioRecording
+                  ? 'Stop recording and translate voice'
+                  : isListening
+                  ? 'Stop microphone dictation'
+                  : 'Tap to speak via microphone'
+              }
               className={`btn-neo px-4 py-2 text-xs font-extrabold uppercase tracking-wider border-2 border-black flex items-center gap-2 cursor-pointer ${
-                isListening
+                isAudioRecording || isListening
                   ? 'bg-[#ff007a] text-white mic-active'
                   : 'bg-[#a3ff00] text-black hover:bg-[#8ee000]'
               }`}
             >
-              <span>🎙️</span>
-              <span>{isListening ? 'Listening (Click to Stop)' : 'Tap to Speak'}</span>
+              <span>{isAudioRecording ? '⏹️' : '🎙️'}</span>
+              <span>
+                {isAudioRecording
+                  ? `Stop & Translate (${recordingSeconds}s)`
+                  : isListening
+                  ? 'Listening (Click to Stop)'
+                  : 'Tap to Speak'}
+              </span>
             </button>
 
             <div className="flex items-center gap-2">

@@ -7,14 +7,25 @@ const Chat = () => {
   const { currentLanguage } = useLanguage();
   const [message, setMessage] = useState('');
   const [response, setResponse] = useState('');
+  const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  const handleSend = async () => {
-    if (!message.trim()) return;
+  const handleSend = async (overrideMsg = null) => {
+    const query = (overrideMsg !== null ? overrideMsg : message).trim();
+    if (!query) return;
+
     setLoading(true);
     try {
-      const res = await chatAPI.sendMessage(message, currentLanguage);
-      setResponse(res.botResponse || res.reply || 'No response from assistant.');
+      const userKey = localStorage.getItem('civic_gemini_key') || null;
+      const res = await chatAPI.sendMessage(query, currentLanguage, userKey, null, null, history);
+      const reply = res.botResponse || res.reply || 'No response from assistant.';
+      setResponse(reply);
+      setHistory((prev) => [
+        ...prev.slice(-6),
+        { sender: 'user', text: query },
+        { sender: 'bot', text: reply },
+      ]);
+      if (overrideMsg === null) setMessage('');
     } catch (err) {
       console.error('Chat error:', err);
       setResponse('⚠️ Error communicating with civic chat backend.');
@@ -24,8 +35,8 @@ const Chat = () => {
   };
 
   return (
-    <div className="p-4 border border-gray-200 rounded-xl shadow-sm bg-white">
-      <h3 className="text-base font-bold text-gray-800 flex items-center gap-2 m-0">
+    <div className="p-4 border-2 border-black bg-white shadow-[4px_4px_0px_#000000]">
+      <h3 className="text-base font-black uppercase text-black flex items-center gap-2 m-0">
         <span>💬</span> Quick Citizen Query Widget
       </h3>
       <div className="flex gap-2 mt-3">
@@ -34,21 +45,23 @@ const Chat = () => {
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-          placeholder="Ask a quick question..."
-          className="border border-gray-300 p-2 text-sm flex-1 rounded-lg outline-blue-500"
+          placeholder="Ask about potholes, streetlights, water, pensions..."
+          className="border-2 border-black p-2 text-sm flex-1 outline-none bg-zinc-50 focus:bg-white font-medium"
         />
         <button
-          onClick={handleSend}
+          onClick={() => handleSend()}
           disabled={loading || !message.trim()}
-          className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 text-sm rounded-lg font-medium cursor-pointer transition"
+          className="btn-neo bg-black hover:bg-zinc-900 disabled:opacity-50 text-[#a3ff00] border-2 border-black px-4 py-2 text-xs font-extrabold uppercase cursor-pointer"
         >
-          {loading ? '...' : 'Send'}
+          {loading ? '...' : 'Ask AI ➔'}
         </button>
       </div>
       {response && (
-        <div className="mt-3 p-3 bg-gray-50 border border-gray-100 rounded-lg text-sm text-gray-700 whitespace-pre-line">
-          <strong className="text-blue-700 block mb-1">Civic Assistant:</strong>
-          {response}
+        <div className="mt-3 p-3 bg-zinc-50 border-2 border-black text-xs sm:text-sm text-black whitespace-pre-line font-medium">
+          <strong className="bg-[#a3ff00] text-black px-1.5 py-0.5 text-[10px] uppercase inline-block mb-1.5 border border-black">
+            Civic Assistant Response
+          </strong>
+          <div>{response}</div>
         </div>
       )}
     </div>
